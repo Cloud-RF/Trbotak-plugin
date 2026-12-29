@@ -4,6 +4,7 @@ package com.atakmap.android.trbotak;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Network;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -11,6 +12,7 @@ import android.text.TextWatcher;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -30,6 +32,10 @@ import com.atakmap.android.trbotak.cot.CotSender;
 import com.atakmap.android.trbotak.lrrp.LrrpCodec;
 import com.atakmap.android.trbotak.lrrp.LrrpPoller;
 import com.atakmap.android.trbotak.net.RadioLink;
+import com.atakmap.android.trbotak.trail.RssiTrail;
+import com.atakmap.android.trbotak.xcmp.RssiStatus;
+import com.atakmap.android.trbotak.xcmp.SignalMonitor;
+import com.atakmap.android.trbotak.xcmp.XnlKey;
 import com.cloudrf.trbotak.R;
 import com.atakmap.coremap.cot.event.CotEvent;
 import com.atakmap.coremap.cot.event.CotPoint;
@@ -40,7 +46,10 @@ import com.atakmap.map.CameraController;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+
+import javax.net.SocketFactory;
 
 /**
  * The dropdown panel: the radio list, its status dots, and the add and settings
@@ -90,6 +99,19 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
 
     private final Map<String, String> lastStatus = new HashMap<>();
 
+    /** Last RSSI per radio, dBm; empty unless RSSI is enabled. */
+    private final Map<String, Double> lastRssi = new HashMap<>();
+
+    /** Wall-clock ms of each {@link #lastRssi} reading. */
+    private final Map<String, Long> lastRssiMs = new HashMap<>();
+
+    /** Noise floor at the attached radio, dBm; null until estimated. */
+    private Double noiseDbm;
+
+    private final SignalMonitor signal;
+
+    private final RssiTrail trail;
+
     /** Seeds the simulate button. */
     private int simulateCount = 0;
 
@@ -127,6 +149,38 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
         rootView.findViewById(R.id.simulate_button).setOnClickListener(
                 v -> sendSimulatedReport());
 
+        trail = new RssiTrail(mapView, context);
+        signal = new SignalMonitor(new SignalMonitor.Link() {
+            @Override
+            public SocketFactory socketFactory() {
+                final Network n = RadioLink.find(mapView.getContext());
+                return n != null ? n.getSocketFactory() : SocketFactory.getDefault();
+            }
+
+            @Override
+            public String host() {
+                return xcmpHost();
+            }
+        }, new SignalMonitor.Listener() {
+            @Override
+            public void onRssi(String radioKey, double lat, double lon, double dbm) {
+                onRadioRssi(radioKey, lat, lon, dbm);
+            }
+
+            @Override
+            public void onNoise(double dbm) {
+                noiseDbm = prefs.isNoiseEnabled() ? dbm : null;
+                refreshAllRowStatus();
+            }
+
+            @Override
+            public void onSignalError(String message) {
+                Log.w(TAG, "XCMP: " + message);
+                toast(pluginContext.getString(R.string.signal_error, message));
+            }
+        }, statusHandler::post);
+        applySignalSettings();
+
         poller = new LrrpPoller(mapView.getContext(), new LrrpPoller.Listener() {
             @Override
             public void onFix(String radioKey, double lat, double lon, Double altHae) {
@@ -135,6 +189,7 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
 
             @Override
             public void onStatus(String radioKey, Integer statusCode) {
+                signal.heard();
                 final String name = statusCode != null
                         ? LrrpCodec.statusName(statusCode) : "ack";
                 lastStatus.put(radioKey, name);
@@ -190,10 +245,13 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
         if (row == null)
             return;
 
+        row.findViewById(R.id.row_rssi_status).setBackgroundResource(rssiDot(id));
+
         final String detail;
         if (lastFix != null) {
             final long ageSec = (System.currentTimeMillis() - lastFix) / 1000L;
-            detail = pluginContext.getString(R.string.row_fix_age, ageSec);
+            detail = pluginContext.getString(R.string.row_fix_age, ageSec)
+                    + signalDetail(id);
         } else {
             // never had a position: say why, if the radio told us
             final String status = lastStatus.get(id);
@@ -202,6 +260,77 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
         }
 
         ((TextView) row.findViewById(R.id.row_detail)).setText(detail);
+    }
+
+    private int rssiDot(String id) {
+        final Long at = lastRssiMs.get(id);
+        final long age = at != null ? System.currentTimeMillis() - at : 0L;
+        switch (RssiStatus.of(prefs.isRssiEnabled(), lastRssi.get(id), age)) {
+            case GOOD:
+                return R.drawable.dot_green;
+            case WEAK:
+                return R.drawable.dot_amber;
+            case POOR:
+                return R.drawable.dot_red;
+            default:
+                return R.drawable.dot_grey;
+        }
+    }
+
+    /** RSSI and noise for the end of a row's detail line; blank when off or unread. */
+    private String signalDetail(String id) {
+        final StringBuilder sb = new StringBuilder();
+        final Double rssi = lastRssi.get(id);
+        if (rssi != null)
+            sb.append(pluginContext.getString(R.string.row_rssi, dbm(rssi)));
+        if (noiseDbm != null)
+            sb.append(pluginContext.getString(R.string.row_noise, dbm(noiseDbm)));
+        return sb.toString();
+    }
+
+    private static String dbm(double value) {
+        return String.format(Locale.ENGLISH, "%.0f", value);
+    }
+
+    /** Arrives shortly after the fix it belongs to, on the main thread. */
+    private void onRadioRssi(String radioKey, double lat, double lon, double dbm) {
+        // the radio or the setting may have gone while the reading was in flight
+        if (!rowsById.containsKey(radioKey) || !prefs.isRssiEnabled())
+            return;
+        lastRssi.put(radioKey, dbm);
+        lastRssiMs.put(radioKey, System.currentTimeMillis());
+        refreshRowStatus(radioKey);
+        if (prefs.isTrailEnabled())
+            trail.drop(radioKey, lat, lon, dbm);
+    }
+
+    /**
+     * The radio to ask for RSSI. Over wifi the gateway is the access point rather
+     * than a radio, so there the address has to be given.
+     */
+    private String xcmpHost() {
+        final String typed = prefs.getXcmpHost();
+        if (!typed.isEmpty())
+            return typed;
+        if (TrboTakPreferences.NIC_WIFI.equals(prefs.getNic()))
+            return null;
+        final Context c = getMapView().getContext();
+        return RadioLink.gateway(c, RadioLink.find(c));
+    }
+
+    private void applySignalSettings() {
+        XnlKey key = null;
+        if (prefs.isRssiEnabled() || prefs.isNoiseEnabled()) {
+            try {
+                key = XnlKey.parse(prefs.getXnlKey());
+            } catch (IllegalArgumentException e) {
+                Log.w(TAG, "RSSI and noise off: " + e.getMessage());
+            }
+        }
+        lastRssi.clear();
+        lastRssiMs.clear();
+        noiseDbm = null;
+        signal.configure(prefs.isRssiEnabled(), prefs.isNoiseEnabled(), key);
     }
 
     private void refreshAllRowStatus() {
@@ -249,6 +378,8 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
         radioNames.remove(id);
         lastFixMs.remove(id);
         lastPos.remove(id);
+        lastRssi.remove(id);
+        lastRssiMs.remove(id);
         lastAlt.remove(id);         // else a re-added radio inherits an old height
         prefs.setRadios(radioNames);
 
@@ -271,6 +402,7 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
         lastFixMs.put(radioKey, System.currentTimeMillis());
         lastPos.put(radioKey, new GeoPoint(lat, lon));
         refreshRowStatus(radioKey);
+        signal.sample(radioKey, lat, lon);
 
         // only overwrite on a reply that actually carried one, so a 2D fix following
         // a 3D one keeps the last height rather than blanking it
@@ -397,6 +529,32 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
         dialogView.findViewById(R.id.settings_cot_help).setOnClickListener(
                 v -> showCotHelpDialog());
 
+        final CheckBox rssiBox = dialogView.findViewById(R.id.settings_rssi);
+        final CheckBox noiseBox = dialogView.findViewById(R.id.settings_noise);
+        final CheckBox trailBox = dialogView.findViewById(R.id.settings_trail);
+        final EditText hostField = dialogView.findViewById(R.id.settings_xcmp_host);
+        final EditText keyField = dialogView.findViewById(R.id.settings_xnl_key);
+
+        rssiBox.setChecked(prefs.isRssiEnabled());
+        noiseBox.setChecked(prefs.isNoiseEnabled());
+        trailBox.setChecked(prefs.isTrailEnabled());
+        hostField.setText(prefs.getXcmpHost());
+        final String savedKey = prefs.getXnlKey();
+        keyField.setText(savedKey);
+
+        // a trail is made of RSSI readings, so it cannot be on without them
+        trailBox.setEnabled(rssiBox.isChecked());
+        rssiBox.setOnCheckedChangeListener((b, on) -> {
+            trailBox.setEnabled(on);
+            if (!on)
+                trailBox.setChecked(false);
+        });
+
+        dialogView.findViewById(R.id.settings_trail_clear).setOnClickListener(v -> {
+            trail.clear();
+            toast(pluginContext.getString(R.string.settings_trail_cleared));
+        });
+
         final AlertDialog dialog = new AlertDialog.Builder(getMapView().getContext())
                 .setTitle(pluginContext.getString(R.string.settings_title))
                 .setView(dialogView)
@@ -418,10 +576,51 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
                     final String previousNic = prefs.getNic();
                     final String nic = String.valueOf(nicSpinner.getSelectedItem());
 
+                    final boolean rssi = rssiBox.isChecked();
+                    final boolean noise = noiseBox.isChecked();
+                    final String host = hostField.getText().toString().trim();
+                    final String key = keyField.getText().toString().trim();
+
+                    if (!host.isEmpty() && !RadioLink.isIpv4(host)) {
+                        toast(pluginContext.getString(R.string.settings_xcmp_host_invalid));
+                        return;
+                    }
+                    if (rssi || noise) {
+                        try {
+                            XnlKey.parse(key);
+                        } catch (IllegalArgumentException e) {
+                            toast(pluginContext.getString(
+                                    R.string.settings_xnl_key_invalid, e.getMessage()));
+                            return;
+                        }
+                        if (host.isEmpty() && TrboTakPreferences.NIC_WIFI.equals(nic)) {
+                            toast(pluginContext.getString(
+                                    R.string.settings_xcmp_host_needed));
+                            return;
+                        }
+                    }
+
+                    // reconnecting discards the noise history, so only when needed
+                    final boolean signalChanged = rssi != prefs.isRssiEnabled()
+                            || noise != prefs.isNoiseEnabled()
+                            || !host.equals(prefs.getXcmpHost())
+                            || !key.equals(savedKey)
+                            || !nic.equals(previousNic);
+
                     prefs.setNic(nic);
                     prefs.setRefreshSeconds(refreshBar.getProgress()
                             + TrboTakPreferences.MIN_REFRESH_SECONDS);
                     prefs.setCotAddress(cotAddress);
+                    prefs.setRssiEnabled(rssi);
+                    prefs.setNoiseEnabled(noise);
+                    prefs.setTrailEnabled(trailBox.isChecked());
+                    prefs.setXcmpHost(host);
+                    if (!key.equals(savedKey))
+                        prefs.setXnlKey(key);
+                    if (signalChanged) {
+                        applySignalSettings();
+                        refreshAllRowStatus();
+                    }
 
                     poller.setPollPeriodSeconds(prefs.getRefreshSeconds());
 
@@ -432,7 +631,9 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
 
                     Log.d(TAG, "settings saved: nic=" + prefs.getNic()
                             + " refresh=" + prefs.getRefreshSeconds()
-                            + " cot=" + prefs.getCotAddress());
+                            + " cot=" + prefs.getCotAddress()
+                            + " rssi=" + rssi + " noise=" + noise
+                            + " trail=" + prefs.isTrailEnabled());
 
                     dialog.dismiss();
                 }));
@@ -634,7 +835,9 @@ public class TrboTakDropDownReceiver extends DropDownReceiver
         // stop() also cancels any triggered subscriptions, so the radio does not
         // keep transmitting after the plugin goes away
         poller.stop();
+        signal.stop();
         cotSender.stop();
+        trail.dispose();
     }
 
     @Override

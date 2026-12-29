@@ -189,7 +189,10 @@ public final class LrrpCodec {
             throw new IllegalArgumentException(
                     "LRRP floats have no sign bit; altitude must be >= 0");
 
-        final int latRaw = (int) Math.round(lat * 2147483648.0 / 90.0);
+        // latitude is sign + magnitude, longitude two's complement; see parseResponse
+        final int latMagnitude = (int) Math.min(Integer.MAX_VALUE,
+                Math.round(Math.abs(lat) * 2147483648.0 / 90.0));
+        final int latRaw = lat < 0 ? latMagnitude | 0x80000000 : latMagnitude;
         final int lonRaw = (int) Math.round(lon * 2147483648.0 / 180.0);
 
         final java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
@@ -345,9 +348,13 @@ public final class LrrpCodec {
                 if (pos + 8 > payload.length)
                     break;
 
-                // signed: a positive-only read would flip the southern and
-                // western hemispheres
-                final int latRaw = readSignedInt(payload, pos);
+                // The two fields are signed differently. Latitude is a hemisphere
+                // flag (top bit, 1 = south) then a 31-bit magnitude; longitude is
+                // two's complement. Reading latitude as two's complement puts -22
+                // at -68.
+                final int latBits = readSignedInt(payload, pos);
+                final int latMagnitude = latBits & 0x7FFFFFFF;
+                final int latRaw = latBits < 0 ? -latMagnitude : latMagnitude;
                 final int lonRaw = readSignedInt(payload, pos + 4);
                 lat = latRaw * (90.0 / 2147483648.0);    // full range over 2^31
                 lon = lonRaw * (180.0 / 2147483648.0);

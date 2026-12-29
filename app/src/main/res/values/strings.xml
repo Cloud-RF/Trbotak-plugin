@@ -26,6 +26,27 @@
 
     <string name="settings_cot_help_title">CoT broadcast address</string>
     <string name="settings_cot_help">BLANK\nThis device only. Nothing is sent.\n\n255.255.255.255  (default)\nEveryone on current network. Sent to the local broadcast address for whichever link is selected above.\n\n239.2.3.1:6969\nThe ATAK multicast group.\n\n192.168.1.50:4242\nOne specific device or TAK server.\n\nPORT\nDefaults to 4242. The receiving ATAK must have a UDP input on the port you choose, the mesh group needs 6969.</string>
+    <!-- signal: RSSI, noise, trail -->
+    <string name="settings_signal">Signal</string>
+    <string name="settings_rssi">Poll RSSI</string>
+    <string name="settings_noise">Poll noise floor (estimated)</string>
+    <string name="settings_trail">Bread crumb trail</string>
+    <string name="settings_trail_note">Blue is weak (-120 dBm or less), red is strong (-60 dBm or more). Needs RSSI.</string>
+    <string name="settings_trail_clear">Clear trail</string>
+    <string name="settings_trail_cleared">Trail cleared</string>
+    <string name="settings_xcmp_host">Radio IP</string>
+    <string name="settings_xcmp_host_hint">auto</string>
+    <string name="settings_xcmp_host_invalid">Radio IP must be an address like 192.168.11.1, or blank</string>
+    <string name="settings_xcmp_host_needed">Enter the Radio IP: it cannot be detected over Wi-Fi</string>
+    <string name="settings_xnl_key">Developer key</string>
+    <string name="settings_xnl_key_hint">k0,k1,k2,k3,delta</string>
+    <string name="settings_xnl_key_invalid">Developer key: %1$s</string>
+    <string name="signal_error">RSSI/noise: %1$s</string>
+    <string name="light_gps">GPS</string>
+    <string name="light_rssi">RSSI</string>
+    <string name="row_rssi">, RSSI %1$s dBm</string>
+    <string name="row_noise">, noise %1$s dBm</string>
+
     <string name="settings_wifi_radio_ids">%1$d radio(s) are enrolled by UID, which only works over a tethered link. Re-add them by their wifi IP address.</string>
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>

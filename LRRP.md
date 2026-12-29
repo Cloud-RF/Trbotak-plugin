@@ -175,11 +175,15 @@ Floats have no sign bit, so altitudes below the ellipsoid can't be represented.
 
 ### 4. Latitude and longitude
 
-Each is a **signed 32-bit two's-complement big-endian integer**, scaled over 2³¹:
+Both are 32-bit big-endian and scaled over 2³¹, but they are **signed differently**:
+
+- **Latitude is sign and magnitude**: the top bit is the hemisphere (1 = south) and the
+  other 31 bits are the unsigned magnitude.
+- **Longitude is a two's-complement signed integer.**
 
 ```
-latitude  = raw × 90  / 2^31        (range ±90°)
-longitude = raw × 180 / 2^31        (range ±180°)
+latitude  = ±(raw & 0x7FFFFFFF) × 90 / 2^31    (negative if the top bit is set)
+longitude = int32 × 180 / 2^31                 (range ±180°)
 ```
 
 Resolution is about 4.2 × 10⁻⁸ degrees for latitude, under 1 cm.
@@ -188,17 +192,24 @@ Resolution is about 4.2 × 10⁻⁸ degrees for latitude, under 1 cm.
 |---|---|---|
 | Latitude 51.5074 | 1229014436 | `49 41 45 A4` |
 | Longitude −0.1278 | −1524713 | `FF E8 BC 17` |
-| Latitude −33.8688 | — | `CF D4 BF 0A` |
+| Latitude −33.8688 | south, 808141046 | `B0 2B 40 F6` |
 | Longitude 151.2093 | — | `6B 86 D0 22` |
 
-The value **must** be read as signed. Read as unsigned, positions south of the equator
-or west of Greenwich come out wrong.
+Positive latitudes are identical in both formats, so a mix-up only shows south of the
+equator: latitude read as two's complement puts −22° at −68°, i.e. −(90 − 22).
 
 Worked example, latitude `49 41 45 A4`:
 
 ```
 0x494145A4 = 1229014436
 1229014436 × 90 / 2147483648 = 51.507400°
+```
+
+Worked example, latitude `B0 2B 40 F6`:
+
+```
+0xB02B40F6: top bit set = south, magnitude 0x302B40F6 = 808141046
+−(808141046 × 90 / 2147483648) = −33.868800°
 ```
 
 Worked example, longitude `FF E8 BC 17`:
@@ -558,7 +569,8 @@ Loc tokens    66 lat lon
 Status        37 <int> result code     38 OK
 Other         34 time (5)   56 direction (1)   6C speed (float)   70 vspeed (float)
 
-lat = int32 × 90 / 2^31        lon = int32 × 180 / 2^31          (signed, big-endian)
+lat = ±(low 31 bits) × 90 / 2^31, top bit 1 = south              (big-endian)
+lon = int32 × 180 / 2^31, two's complement                       (big-endian)
 int   = base-128, MSB group first, 0x80 = continue
 float = int + int / 128^(bytes in fraction)
 ```

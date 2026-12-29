@@ -115,6 +115,39 @@ public class LrrpCodecTest {
         assertEquals(-151.2093, r.lon(), 1e-6);
     }
 
+    /**
+     * Fixed wire bytes, not a round trip: an encoder and decoder that share the same
+     * wrong convention agree with each other. Latitude is hemisphere flag + 31-bit
+     * magnitude; as two's complement this frame would read -68. Longitude really is
+     * two's complement.
+     */
+    @Test
+    public void southernLatitudeIsSignAndMagnitude() {
+        final byte[] wire = frame(concat(idToken(TX_ID),
+                new byte[] { (byte) LrrpCodec.TOKEN_LOCATION,
+                        (byte) 0x9F, 0x49, (byte) 0xF4, (byte) 0x9F,    // lat -22
+                        (byte) 0xC0, 0x00, 0x00, 0x00 }));              // lon -90
+
+        final LrrpResponse r = LrrpCodec.parseResponse(wire);
+        assertNotNull(r);
+        assertEquals(-22.0, r.lat(), 1e-6);
+        assertEquals(-90.0, r.lon(), 1e-6);
+
+        assertArrayEquals("Simulate must match what a radio sends", wire,
+                LrrpCodec.buildLocationResponse(TX_ID, -22.0, -90.0, null));
+    }
+
+    @Test
+    public void latitudeExtremesKeepTheirHemisphere() {
+        // 90 degrees is 2^31, one more than the 31-bit magnitude can hold
+        for (double lat : new double[] { 90.0, 0.0, -90.0 }) {
+            final LrrpResponse r = LrrpCodec.parseResponse(
+                    LrrpCodec.buildLocationResponse(TX_ID, lat, 0.0, null));
+            assertNotNull(r);
+            assertEquals(lat, r.lat(), 1e-6);
+        }
+    }
+
     @Test
     public void statusOkParsesAsZero() {
         final LrrpResponse r = LrrpCodec.parseResponse(

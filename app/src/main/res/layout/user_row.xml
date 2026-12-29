@@ -48,17 +48,52 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
-            android:maxLines="1"
+            android:maxLines="2"
             android:textColor="@color/row_detail"
             android:textSize="11sp" />
     </LinearLayout>
 
-    <View
-        android:id="@+id/row_status"
-        android:layout_width="12dp"
-        android:layout_height="12dp"
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
         android:layout_marginStart="8dp"
-        android:background="@drawable/dot_red" />
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <View
+            android:id="@+id/row_status"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:background="@drawable/dot_red" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/light_gps"
+            android:textColor="@color/row_detail"
+            android:textSize="9sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <View
+            android:id="@+id/row_rssi_status"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:background="@drawable/dot_grey" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/light_rssi"
+            android:textColor="@color/row_detail"
+            android:textSize="9sp" />
+    </LinearLayout>
 
     <ImageButton
         android:id="@+id/row_delete"

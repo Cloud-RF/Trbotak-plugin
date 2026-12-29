@@ -12,7 +12,7 @@ https://www.youtube.com/watch?v=q7mU4CFjcWo
 
 ## Requirements
 
-- **ATAK** (Android Team Awareness Kit), CIV 5.6.0. The plugin is built against that
+- **ATAK** (Android Team Awareness Kit), CIV 5.9.0. The plugin is built against that
   plugin API, so it must match the ATAK version installed on the device.
 - **A Motorola MOTOTRBO DMR radio that supports LRRP**, with:
   - GNSS/GPS enabled and a working GPS fix
@@ -25,7 +25,7 @@ https://www.youtube.com/watch?v=q7mU4CFjcWo
 ## Installation
 
 1. Install ATAK on the device.
-2. Install the TrboTAK plugin APK (`ATAK-Plugin-<project>-<version>-...-5.6.0-civ-release.apk`).
+2. Install the TrboTAK plugin APK (`ATAK-Plugin-<project>-<version>-...-5.9.0-civ-release.apk`).
 3. Open ATAK and go to **Settings → Tool Preferences → Plugins** (or the Plugins
    screen in the overflow menu) and load TrboTAK if it is not loaded already.
 4. TrboTAK now shows up in the ATAK toolbar or overflow menu.
@@ -48,6 +48,11 @@ Open TrboTAK and tap the **cog** icon to open **TrboTAK Settings**:
 | **NIC** | The link the radio is on: `Bluetooth` (default), `Wi-Fi` or `USB`. The plugin binds its sockets to this link, so traffic doesn't go out over another network such as cellular. |
 | **Refresh** | How often the radio reports its position, 5–20 seconds (default 10). |
 | **CoT Broadcast address** | Where position reports are sent for other TAK clients. Tap **?** for help. The line under the field shows what the address you typed means on the selected link. |
+| **Poll RSSI** | Reads the signal strength after each position report. Off by default. See [RSSI, noise and the trail](#5-rssi-noise-and-the-bread-crumb-trail). |
+| **Poll noise floor (estimated)** | Estimates the noise floor while the channel is quiet. Off by default. |
+| **Bread crumb trail** | Drops a coloured dBm marker for each RSSI reading. Off by default; needs Poll RSSI. |
+| **Radio IP** | The attached radio's address, for RSSI and noise. Blank finds it automatically over Bluetooth or USB. Required on Wi-Fi. |
+| **Developer key** | Your Motorola developer key, for RSSI and noise. |
 
 CoT address options:
 
@@ -80,13 +85,23 @@ Refresh interval. The radio list is saved and comes back when ATAK restarts.
 
 ### 4. Read the radio list
 
-Each row shows the radio's ID, name and a status dot:
+Each row shows the radio's ID, name and two status lights. **GPS** shows how recent the
+position is:
 
-| Dot | Meaning |
+| GPS | Meaning |
 |---|---|
 | 🟢 Green | Position received in the last 20 seconds |
 | 🟠 Amber | Last position 20–60 seconds old |
 | 🔴 Red | No position for more than 60 seconds, or never |
+
+**RSSI** shows signal strength, if Poll RSSI is on:
+
+| RSSI | Meaning |
+|---|---|
+| 🟢 Green | -95 dBm or stronger |
+| 🟠 Amber | -95 to -110 dBm |
+| 🔴 Red | Weaker than -110 dBm, or no reading for 60 seconds |
+| ⚪ Grey | Poll RSSI is off |
 
 The detail line shows `seen Ns ago`, or, if the radio has never sent a position,
 `no reply` or the status the radio reported (see [Troubleshooting](#troubleshooting)).
@@ -104,11 +119,30 @@ They go stale after 60 seconds without an update.
 When the plugin is unloaded it sends each radio a stop request so the radio stops
 sending position reports.
 
+### 5. RSSI, noise and the bread crumb trail
+
+These read the radio attached to the device over XNL/XCMP. This needs a **Motorola
+developer key**, which is not supplied with the plugin. Enter it in Settings as
+`k0,k1,k2,k3,delta` (optionally `,index`), or paste the contents of an `xnl_key.json`.
+It is kept in ATAK's encrypted credential store, not with the other settings.
+
+- **RSSI** is what the *attached* radio hears, read as soon as a position arrives. If
+  the reading comes after the transmission has ended, it shows the channel noise
+  instead.
+- **Noise** is an estimate. There is no documented noise query, so the plugin reads RSSI
+  every second once no enrolled radio has reported for 3 seconds, and shows the lower
+  quartile of the last 30 readings.
+- **The trail** puts a dot labelled in dBm where each reading was taken, from blue
+  (-120 dBm or less) through green (-90) to red (-60 or more). A radio that has moved
+  less than 5 m updates its last dot. The trail keeps the latest 1000 dots, stays on
+  this device, and is lost when ATAK closes. **Clear trail** in Settings removes it.
+
 ## Network ports and protocols
 
 | Purpose | Protocol | Port | Direction | Notes |
 |---|---|---|---|---|
 | LRRP location requests and replies | UDP | **4001** | Device ↔ Radio | The plugin binds local port 4001 and sends to the radio on port 4001. Uses triggered (periodic) location requests that ask for altitude. |
+| RSSI and noise (optional) | TCP | **8002** | Device → Radio | XNL/XCMP to the attached radio. Only connects when RSSI or noise is on. |
 | CoT to other TAK clients | UDP | **4242** (default) | Device → Network | CoT XML (event version 2.0). Can be broadcast, multicast or unicast. |
 | ATAK mesh SA (optional) | UDP multicast | **6969** | Device → Network | Group `239.2.3.1`. Multicast TTL is 1 (local link only). |
 
@@ -124,7 +158,7 @@ Addressing:
 - **Re-subscription:** if a radio hasn't replied for 3× the Refresh interval, the plugin
   sends the location request again.
 
-Android permissions used: `INTERNET` (UDP) and `ACCESS_NETWORK_STATE` (to find the
+Android permissions used: `INTERNET` (UDP and TCP) and `ACCESS_NETWORK_STATE` (to find the
 radio's link).
 
 For how LRRP works, with example packets broken down byte by byte, see
@@ -189,6 +223,23 @@ MOTOTRBO app). Close it and reload the plugin.
 Add any radio (e.g. ID `1`, name `Test`) and tap **Simulate**. If a marker appears
 next to the map centre, the plugin, decoder and CoT path are working, so look for the
 problem in the radio or the link.
+
+To test the whole plugin, including RSSI, noise and the trail, run the simulator on a
+PC the device can reach (Python 3, nothing to install):
+
+```sh
+python tools/radio_sim.py --lat 51.866 --lon -2.204
+```
+
+Add a radio using the PC's IP address as its ID. For RSSI, enter the same address as
+**Radio IP** and the test key the script prints. From an Android emulator the PC is
+`10.0.2.2`. See `--help` for more, including testing several radio IDs at once.
+
+### "RSSI/noise: ..." message
+
+- *the radio rejected the developer key*: check the key and its index.
+- *radio address unknown*: enter the Radio IP in Settings.
+- Anything else is a connection problem. The plugin retries, waiting up to a minute.
 
 ### Logs
 

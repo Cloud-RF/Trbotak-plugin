@@ -6,6 +6,7 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.os.Build;
 
 import com.atakmap.android.trbotak.TrboTakPreferences;
@@ -214,6 +215,33 @@ public final class RadioLink {
         return null;
     }
 
+    /**
+     * Address of the radio at the other end of a tethered link, for XCMP.
+     *
+     * The radio is the link's gateway. Some links advertise no gateway, so failing
+     * that it is assumed to hold the subnet's first address, as MOTOTRBO radios do
+     * (192.168.10.1, 192.168.11.1).
+     *
+     * @return null when the link is down, or the guess would be this device itself
+     */
+    public static String gateway(Context context, Network network) {
+        final LinkProperties lp = linkProperties(connectivity(context), network);
+        if (lp == null)
+            return null;
+
+        for (RouteInfo route : lp.getRoutes()) {
+            final InetAddress gw = route.getGateway();
+            if (gw instanceof Inet4Address && !gw.isAnyLocalAddress())
+                return gw.getHostAddress();
+        }
+
+        final Subnet subnet = subnetOf(context, network);
+        if (subnet == null)
+            return null;
+        final String first = subnet.firstHost();
+        return subnet.address.equals(first) ? null : first;
+    }
+
     /** One link's IPv4 subnet, and the questions the settings dialog asks of it. */
     public static final class Subnet {
 
@@ -247,6 +275,14 @@ public final class RadioLink {
             if (addr == null)
                 return false;
             return broadcast.equals(directedBroadcast(addr, prefixLength));
+        }
+
+        /** Lowest usable address, e.g. "192.168.11.1". */
+        String firstHost() {
+            final String network = cidr().split("/")[0];
+            final int dot = network.lastIndexOf('.');
+            return network.substring(0, dot + 1)
+                    + (Integer.parseInt(network.substring(dot + 1)) + 1);
         }
 
         /** The subnet itself, e.g. "192.168.1.0/24", for naming it to the operator. */
